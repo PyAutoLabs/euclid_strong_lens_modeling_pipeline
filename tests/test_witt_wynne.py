@@ -39,6 +39,7 @@ import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -132,7 +133,7 @@ def test_csv_columns_are_the_published_header_in_order():
         "reason",
         "b_arcsec",
         "e_gravlens",
-        "pa_deg_E_of_N",
+        "pa_deg_fit_frame",
         "source_dx_arcsec",
         "source_dy_arcsec",
         "source_rule",
@@ -161,6 +162,17 @@ def test_csv_columns_are_the_published_header_in_order():
         "h",
         "mass_profile",
         "search_name",
+        "pa_deg_east_of_north",
+        "source_east_arcsec",
+        "source_north_arcsec",
+        "image1_east",
+        "image2_east",
+        "image3_east",
+        "image4_east",
+        "image1_north",
+        "image2_north",
+        "image3_north",
+        "image4_north",
     ]
 
 
@@ -248,7 +260,8 @@ def test_row_from_a_valid_model_is_exactly_one_cell_per_column():
     assert _column(row, "redshift_source") == "placeholder"
     assert float(_column(row, "b_arcsec")) == pytest.approx(1.187194)
     assert float(_column(row, "e_gravlens")) == pytest.approx(0.07965893)
-    assert float(_column(row, "pa_deg_E_of_N")) == pytest.approx(112.791, abs=1e-3)
+    assert float(_column(row, "pa_deg_fit_frame")) == pytest.approx(112.791, abs=1e-3)
+    assert float(_column(row, "pa_deg_east_of_north")) == pytest.approx(67.209, abs=1e-3)
 
 
 def test_row_from_fills_the_image_slots_in_arrival_order():
@@ -315,7 +328,7 @@ def test_row_from_a_sentinel_is_blank_numbers_and_a_reason_not_a_dropped_lens():
     assert _column(row, "reason")
 
     # A sentinel's e/b/PA are NaN, so they are written blank, never "nan".
-    for name in ("b_arcsec", "e_gravlens", "pa_deg_E_of_N"):
+    for name in ("b_arcsec", "e_gravlens", "pa_deg_fit_frame", "pa_deg_east_of_north"):
         assert _column(row, name) == ""
 
     # Its solve is degenerate, so the verdict is the -1 sentinel and every
@@ -460,3 +473,72 @@ def test_the_bundle_stage_echoes_are_a_consecutive_run_of_ten():
 
     # No stale `[n/8]` marker survived the renumber.
     assert not re.findall(r"\[\d+/%d[,\]]" % (TOTAL_STAGES - 1), script)
+
+
+"""
+__The Sky Columns__
+"""
+
+
+def test_sky_columns_are_the_fit_frame_columns_mirrored():
+    # Fitting frame: +x West, +y South. Sky: East = -x, North = -y.
+    row = _row(_model())
+
+    assert float(_column(row, "source_east_arcsec")) == pytest.approx(
+        -float(_column(row, "source_dx_arcsec")), abs=1e-6
+    )
+    assert float(_column(row, "source_north_arcsec")) == pytest.approx(
+        -float(_column(row, "source_dy_arcsec")), abs=1e-6
+    )
+    for i in range(1, 5):
+        assert float(_column(row, f"image{i}_east")) == pytest.approx(
+            -float(_column(row, f"image{i}_x")), abs=1e-6
+        )
+        assert float(_column(row, f"image{i}_north")) == pytest.approx(
+            -float(_column(row, f"image{i}_y")), abs=1e-6
+        )
+
+
+def test_the_sky_columns_solve_to_the_sky_images():
+    # gravlens sky convention: x = West = -East, y = North, PA East of North.
+    # Solving the sky row must give the sky images: the frame change is a pure
+    # relabelling, not a different model.
+    row = _row(_model())
+
+    x_sky, y_sky, _, _ = witt_wynne_util.images_from_source(
+        x_s=-float(_column(row, "source_east_arcsec")),
+        y_s=float(_column(row, "source_north_arcsec")),
+        e=float(_column(row, "e_gravlens")),
+        b=float(_column(row, "b_arcsec")),
+        pa_deg=float(_column(row, "pa_deg_east_of_north")),
+    )
+
+    expected = [
+        (-float(_column(row, f"image{i}_east")), float(_column(row, f"image{i}_north")))
+        for i in range(1, 5)
+    ]
+    for x_e, y_e in expected:
+        assert min(np.hypot(x_sky - x_e, y_sky - y_e)) < 1e-5
+
+
+def test_a_two_image_row_leaves_the_unused_sky_slots_blank():
+    model = witt_wynne_util.WittWynne(
+        centre=(0.0, 0.0),
+        source=(0.5, 0.4),
+        e=7.965893e-02,
+        b=1.187194,
+        pa_deg=112.790997,
+        d_ol=878.6177660230832,
+        d_ls=686.4784027811058,
+        z_lens=0.5,
+        z_source=1.5,
+        h=0.6774,
+    )
+
+    row = _row(model)
+
+    for i in (1, 2):
+        assert _column(row, f"image{i}_east") != ""
+    for i in (3, 4):
+        assert _column(row, f"image{i}_east") == ""
+        assert _column(row, f"image{i}_north") == ""

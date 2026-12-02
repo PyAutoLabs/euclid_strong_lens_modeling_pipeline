@@ -760,3 +760,136 @@ def test_isit_csv_row_matches_the_header_field_for_field():
         rel=1e-6,
         abs=1e-6,
     )
+
+
+# ---------------------------------------------------------------------------
+# The SIEP's own Einstein radius (2026-12): b is matched, not copied
+# ---------------------------------------------------------------------------
+
+
+def _siep_reff_over_b_brute_force(e, n=1601):
+    """Area of the region inside the SIEP's tangential critical curve (where
+    1 - kappa - gamma < 0), counted on a grid -- independent of the closed form."""
+    q = 1.0 - e
+    half = 1.6 / q
+    s = np.linspace(-half, half, n)
+    x, y = np.meshgrid(s, s)
+    g = np.sqrt(x**2 + y**2 / q**2)
+    with np.errstate(all="ignore"):
+        psi_xx = (y**2 / q**2) / g**3
+        psi_yy = (x**2 / q**2) / g**3
+        psi_xy = -(x * y / q**2) / g**3
+    kappa = 0.5 * (psi_xx + psi_yy)
+    gamma = np.sqrt((0.5 * (psi_xx - psi_yy)) ** 2 + psi_xy**2)
+    area = np.sum((1.0 - kappa - gamma) < 0.0) * (s[1] - s[0]) ** 2
+    return np.sqrt(area / np.pi)
+
+
+def test_siep_einstein_radius_ratio_is_one_for_a_circular_lens():
+    assert witt_wynne_util.siep_einstein_radius_ratio(0.0) == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("e", [0.05, 0.136, 0.2, 0.3])
+def test_siep_einstein_radius_ratio_matches_a_brute_force_area(e):
+    assert witt_wynne_util.siep_einstein_radius_ratio(e) == pytest.approx(
+        _siep_reff_over_b_brute_force(e), rel=2e-3
+    )
+
+
+def test_siep_einstein_radius_ratio_is_nan_outside_its_domain():
+    for e in (-0.1, 1.0, float("nan")):
+        assert np.isnan(witt_wynne_util.siep_einstein_radius_ratio(e))
+
+
+@pytest.mark.parametrize(
+    "projection",
+    [witt_wynne_util.witt_wynne_from_tracer, witt_wynne_util.witt_wynne_vector_sum],
+)
+def test_the_siep_einstein_radius_equals_the_tracers(projection):
+    import autolens as al
+
+    tracer = _tracer_from(al.Galaxy(redshift=0.5, mass=_lens_mass(), shear=_external_shear()))
+    b_tracer = float(
+        al.LensCalc.from_tracer(tracer=tracer).einstein_radius_from(
+            grid=_grid(), pixel_scale=0.05
+        )
+    )
+
+    matched = projection(tracer=tracer, grid=_grid(), source_centre=(0.05, 0.02))
+    legacy = projection(
+        tracer=tracer, grid=_grid(), source_centre=(0.05, 0.02), match_einstein_radius=False
+    )
+
+    # Matched: the SIEP's own effective Einstein radius is the tracer's.
+    assert matched.b * witt_wynne_util.siep_einstein_radius_ratio(matched.e) == pytest.approx(
+        b_tracer, rel=1e-8
+    )
+    assert matched.b < b_tracer
+    # Legacy: b *was* the tracer's effective Einstein radius.
+    assert legacy.b == pytest.approx(b_tracer, rel=1e-12)
+    assert matched.pa_deg == pytest.approx(legacy.pa_deg, abs=1e-12)
+
+
+def test_matching_the_einstein_radius_improves_the_images_of_an_sie():
+    """Ground truth: al.PointSolver on the tracer itself. For a pure SIE every
+    e recipe agrees, so the whole error is the b normalisation (5x, measured
+    2026-11-26); assert a conservative 2x."""
+    import autolens as al
+
+    tracer = _tracer_from(al.Galaxy(redshift=0.5, mass=_lens_mass()))
+    solver = al.PointSolver.for_grid(
+        grid=_grid(), pixel_scale_precision=0.001, magnification_threshold=0.1
+    )
+
+    def rms(model, source_yx):
+        truth = np.asarray(solver.solve(tracer=tracer, source_plane_coordinate=source_yx))
+        x, y, _, _ = model.images()
+        assert len(x) == len(truth) == 4
+        d = [np.min(np.hypot(x - t[1], y - t[0])) for t in truth]
+        return float(np.sqrt(np.mean(np.square(d))))
+
+    errors = {True: [], False: []}
+    for source_yx in [(0.04, 0.03), (-0.02, 0.06), (0.05, -0.04)]:
+        for matched in (True, False):
+            model = witt_wynne_util.witt_wynne_from_tracer(
+                tracer=tracer,
+                grid=_grid(),
+                source_centre=source_yx,
+                match_einstein_radius=matched,
+            )
+            errors[matched].append(rms(model, source_yx))
+
+    assert np.mean(errors[True]) < 0.5 * np.mean(errors[False])
+
+
+# ---------------------------------------------------------------------------
+# Fitting frame -> sky
+# ---------------------------------------------------------------------------
+
+
+def test_sky_from_fit_frame_flips_both_axes_and_mirrors_the_pa():
+    east, north, pa_sky = witt_wynne_util.sky_from_fit_frame(
+        x=np.array([0.9, -0.3]), y=np.array([0.5, 0.2]), pa_deg=41.6636
+    )
+    assert np.allclose(east, [-0.9, 0.3])
+    assert np.allclose(north, [-0.5, -0.2])
+    # L014978: the fitting-frame PA 41.66 is 138.34 East of North on the sky,
+    # matching Keeton's fit of the north-up image positions (136.3).
+    assert pa_sky == pytest.approx(138.3364)
+
+
+def test_the_solver_is_mirror_consistent():
+    # (x, y, PA) and (x, -y, 180 - PA) are the same lens seen in mirrored
+    # frames: images mirror, magnifications are unchanged.
+    args = dict(e=0.136357, b=0.969984)
+    x1, y1, mu1, _ = witt_wynne_util.images_from_source(
+        x_s=-0.025479, y_s=-0.079819, pa_deg=41.6636, **args
+    )
+    x2, y2, mu2, _ = witt_wynne_util.images_from_source(
+        x_s=-0.025479, y_s=0.079819, pa_deg=180.0 - 41.6636, **args
+    )
+    assert len(x1) == len(x2) == 4
+    for a, c, m in zip(x1, y1, mu1):
+        k = np.argmin(np.hypot(x2 - a, y2 + c))
+        assert np.hypot(x2[k] - a, y2[k] + c) < 1e-8
+        assert mu2[k] == pytest.approx(m, rel=1e-8)
