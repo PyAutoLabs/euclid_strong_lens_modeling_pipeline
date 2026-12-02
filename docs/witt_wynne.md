@@ -56,15 +56,60 @@ from PyAutoLens's and are the usual source of a silently wrong answer.
 
 | Quantity | `isit4or2or1` / `witt_wynne.csv` | PyAutoLens |
 |---|---|---|
-| Ellipticity | `e = 1 − q_ψ`, of the **potential** | `ell_comps`, magnitude `(1 − q)/(1 + q)`, of the **density** |
-| Position angle | `PA = (θ_ccw + 90) mod 180`, degrees **East of North** | `angle`, degrees counter-clockwise from the positive x-axis |
+| Ellipticity | `e = 1 − q_ψ`, of the **potential** | `ell_comps = (1 − q)/(1 + q) · (sin 2φ, cos 2φ)`, of the **density** (note the order and the magnitude) |
+| Normalisation | `b` in `ψ = b √(x² + y²/(1 − e)²)`, **not** the Einstein radius | `einstein_radius` |
+| Position angle | `PA = (φ + 90) mod 180` in the x/y frame given | `φ`, degrees counter-clockwise from the positive x-axis |
+| Shear angle | gravlens `θ_γ` = the potential's major axis | `½ atan2(γ₂, γ₁)` = the image-stretch direction, `θ_γ − 90°` |
 | Coordinate order | `(x, y)` | `(y, x)` |
 | Distances | angular diameter, **h⁻¹ Mpc** | kpc, on the tracer's cosmology |
 | Origin | **zero-centred**: the lens is at `(0, 0)` | sky / cut-out frame |
 
+### Frames: which columns are on the sky
+
+The cut-outs are north up, east left, and were fitted **as read**, so the
+fitting frame has **+x West and +y South**. `b_arcsec` … `image4_y` and the
+`.in` file are in that frame, with `pa_deg_fit_frame = (φ + 90) mod 180`. They
+are self-consistent (the solver is pure geometry), so feeding them to
+`isit4or2or1` as they are gives the CSV's images — in the fitting frame.
+
+The trailing columns are the same SIEP **on the sky**, ready for gravlens
+(x West, y North) work:
+
+| column | from the fitting frame |
+|---|---|
+| `pa_deg_east_of_north` | `(180 − pa_deg_fit_frame) mod 180` |
+| `source_east_arcsec`, `source_north_arcsec` | `−source_dx`, `−source_dy` |
+| `image{i}_east`, `image{i}_north` | `−image{i}_x`, `−image{i}_y` |
+
+Solving with gravlens `(x, y) = (−East, North)` and `pa_deg_east_of_north`
+returns the sky images: the change of frame is a mirror in y, checked to
+3e-6″ on DR1 rows. Before 2026-12 the fitting-frame angle was published as
+`pa_deg_E_of_N`; it is not East of North (for EUCL-DR1-L014978 it said 41.66°,
+the sky PA is 138.34°, and Keeton's fit of the north-up images gives 136.3°).
+
+### `b` is matched, not copied
+
+The SIEP's own effective Einstein radius is `b · f(e)` with `f(0.1) = 1.063`,
+`f(0.136) = 1.093`, `f(0.2) = 1.160`
+(`witt_wynne_util.siep_einstein_radius_ratio`). Both projections set
+`b = b_tracer / f(e)`, solving `e` and `b` together for the caustic fit.
+Until 2026-12 they set `b = b_tracer`, which made every SIEP 5–15 % too large;
+`match_einstein_radius=False` restores that for comparison.
+
 The density→potential ellipticity map used by the vector sum is the documented
 first-order one, `e ≈ (1 − q)/3`; the caustic-matched projection needs no such
 map because it fits `e` to the caustic directly.
+
+### Why shear has unit weight (and not `2γ/(1 + γ)`)
+
+For a **single** quad, an SIS + shear is reproduced *exactly* by an SIEP with
+`1 − e = (1 − γ)/(1 + γ)`, `b → b/(1 + γ)` and the source at Falor & Schechter
+(2022) eq. 25 — which is why Keeton's pure-ellipticity and pure-shear fits of
+the same images give `b_shear/b_ellip = 1 + γ`. But the exact SIEP's lens
+centre moves, to `−(β_x/(1 − γ), β_y/(1 + γ))` in the shear's frame, a
+different point for every source. A catalogue row (and the zero-centred `.in`)
+pins the lens at the galaxy; with the centre pinned the best-fit SIEP has
+`e ≈ (1–1.3) γ`, and `e = 2γ/(1 + γ)` makes the astroid about twice too large.
 
 **Time lags** are in days and referred to the leading image, so `lag1_days` is
 always exactly zero. The time constant keeps the C++'s own rounded literals
@@ -85,6 +130,31 @@ and every `image*_x` / `image*_y` are in that same zero-centred frame.
 ---
 
 ## How accurate it is
+
+### With `b` matched (2026-11-26, the current projection)
+
+A second ground-truth grid, built for the Schechter correspondence: 56 tracers
+(`b = 1`): 4 SIE, 4 SIS + shear and 48 SIE + shear (`q ∈ {0.5, 0.7, 0.85,
+0.95}`, `γ ∈ {0.05, 0.1, 0.2, 0.3}`, shear at 0°, 45° and 90° to the mass),
+with 20 sources inside and 12 outside each caustic. The truth is the
+tracer's own images (triangle mapping plus Newton, agreeing with
+`al.PointSolver` to 7e-4″). The "oracle" is the best fixed-centre SIEP fitted to
+all the true quads, i.e. the floor for any projection of this kind.
+
+| projection | count agrees, inside | count agrees, outside | median rms / b | caustic distance / b |
+|---|---|---|---|---|
+| caustic, `b` matched (**now shipped**) | 1036/1120 | **624/672** | **0.089** | **0.010** |
+| caustic, `b = b_tracer` (until 2026-12) | 1027/1120 | 587/672 | 0.147 | 0.011 |
+| vector sum, `b = b_tracer` | 1014/1120 | 486/672 | 0.186 | 0.033 |
+| `e = 2Γ/(1 + Γ)` (Schechter's weighting) | 1063/1120 | 243/672 | 0.379 | 0.166 |
+| shear added, not subtracted | 801/1080 | 368/648 | 0.823 | 0.119 |
+| oracle (best fixed-centre SIEP) | 1074/1110 | — | 0.068 | 0.020 |
+
+For a pure SIE, matching `b` alone cuts the error from 0.049 b to 0.010 b.
+Scripts and full tables: `Science/scratch/schechter_witt_wynne_2026-11-26/`.
+
+### The 2026-09-17 review (before `b` was matched)
+
 
 From the independent numerical review of 2026-09-17 (posted in full on
 [issue #84](https://github.com/PyAutoLabs/euclid_strong_lens_modeling_pipeline/issues/84)),
@@ -149,7 +219,7 @@ instead, and a lens is never dropped from the catalogue because of either.
   why: no Isothermal/PowerLaw-family mass profile in the tracer, no tangential
   caustic (a sub-critical lens on this grid), or — vector sum only — an
   ellipticity and shear that cancelled (`e < 1e-3`, which happens exactly when
-  `e_potential = γ` and the two are aligned). `b`, `e`, `pa_deg_E_of_N` and every
+  `e_potential = γ` and the two are aligned). `b`, `e`, both PA columns and every
   derived cell are blank. **No `witt_wynne.in` is written**, because a file of
   `nan` fields would be read by the C++ as data.
 - **`n_images = -1`** means the *solve* was degenerate on an otherwise valid
@@ -225,10 +295,10 @@ Seven whitespace-separated lines, read by the C++ in this order:
 
 ```
 x_lens   y_lens          # always 0 0 — zero-centred
-x_source y_source        # arcsec, relative to the lens
+x_source y_source        # arcsec, relative to the lens; fitting frame (+x W, +y S)
 ellipticity              # e = 1 - q_psi, of the potential
 einstein_radius          # b, arcsec
-position_angle           # degrees East of North, 0 <= PA < 180
+position_angle           # pa_deg_fit_frame: (φ + 90) mod 180, fitting frame
 D_ol D_ls                # angular diameter distances, h^-1 Mpc
 z_lens z_source          # the fiducial placeholders
 ```

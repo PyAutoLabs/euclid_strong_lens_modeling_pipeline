@@ -71,6 +71,14 @@ exactly:
   counter-clockwise from the positive x-axis) as ``angle = phi - 90``, and back
   as ``PA_isit = (angle_ccw + 90) mod 180``. Getting this backwards reflects
   every predicted image about the potential's minor axis.
+- **That PA is East of North only when +y is North.** The solver is pure
+  geometry and is used here in the DR1 *fitting frame* (+x West, +y **South**:
+  FITS loaded with no row flip), so ``WittWynne.pa_deg``, the ``.in`` file and
+  ``witt_wynne.csv``'s ``pa_deg_fit_frame`` are self-consistent with their own
+  x/y but are not a sky PA. On the sky the same SIEP has
+  ``PA_sky = (180 - pa_deg) mod 180``, with East = -x and North = -y;
+  ``sky_from_fit_frame`` converts to them. Solving with ``(x, -y, PA_sky)`` returns the
+  same images mirrored in y (checked to 3e-6 arcsec on DR1 rows).
 - ``e`` is the ellipticity of the *potential*, ``e = 1 - q_psi``, not of the
   density. It is not **PyAutoLens**'s ``ell_comps`` magnitude ``(1 - q)/(1 + q)``,
   which describes the density. To first order in ellipticity the density-to-
@@ -160,6 +168,8 @@ __all__ = [
     "isit_csv_row",
     "n_images_from",
     "siep_astroid_semi_axes",
+    "siep_einstein_radius_ratio",
+    "sky_from_fit_frame",
     "solve_quartic",
     "source_from_image",
     "time_lags_days",
@@ -370,6 +380,23 @@ def to_detector(
     phi = np.radians(pa_deg)
     sin, cos = np.sin(phi), np.cos(phi)
     return sin * x + cos * y + centre[0], -cos * x + sin * y + centre[1]
+
+
+def sky_from_fit_frame(x, y, pa_deg):
+    """
+    East / North offsets and the sky position angle of a fitting-frame
+    ``(x, y, pa_deg)``.
+
+    The DR1 fitting frame has +x West and +y South (FITS read with no row
+    flip), so ``East = -x``, ``North = -y`` and the PA, ``(angle_ccw + 90) mod
+    180`` in that frame, becomes ``(180 - pa_deg) mod 180`` East of North on the
+    sky. Feeding gravlens-convention sky offsets ``(x_W, y_N) = (-East, North)``
+    and ``PA_sky`` to the solver gives the same images mirrored in y.
+    """
+    east = -np.asarray(x, dtype=float)
+    north = -np.asarray(y, dtype=float)
+    pa_sky = (180.0 - np.asarray(pa_deg, dtype=float)) % 180.0
+    return east, north, pa_sky
 
 
 """
@@ -644,6 +671,52 @@ def siep_astroid_semi_axes(e: float, b: float) -> Tuple[float, float]:
     return scale / (1.0 - e) ** 2, scale / (1.0 - e)
 
 
+"""
+__The SIEP's Own Einstein Radius__
+
+``b`` is the SIEP's normalisation, ``psi = b sqrt(x^2 + y^2 / (1 - e)^2)``, and
+**not** its Einstein radius. Its tangential critical curve is
+``r(theta) = F + F''`` with ``F(theta) = b sqrt(cos^2 + sin^2 / (1 - e)^2)``,
+which encloses an area ``pi (b f(e))^2`` with ``f(e) > 1`` (1.063 at
+``e = 0.1``, 1.093 at 0.136, 1.160 at 0.2). Setting ``b`` equal to the
+tracer's effective Einstein radius, as the projections did before 2026-12,
+makes every SIEP 5-15 % too large. That one change cut the median image-position
+error from 0.147 b to 0.089 b on a 56-model grid of SIE, SIS + shear and
+SIE + shear tracers, and by 5x on a pure SIE (Schechter correspondence,
+2026-11-26).
+"""
+
+_THETA = np.linspace(0.0, 2.0 * np.pi, 4096, endpoint=False)
+
+
+def siep_einstein_radius_ratio(e: float) -> float:
+    """
+    ``f(e)``: the SIEP's effective Einstein radius (the radius of the circle
+    with the area of its tangential critical curve) in units of ``b``.
+
+    Closed form for the critical curve, ``r = F + F''`` of the degree-one
+    potential ``b F(theta)``, integrated with a periodic trapezoid rule, which
+    is spectrally accurate. Returns NaN outside ``0 <= e < 1``.
+    """
+    e = float(e)
+
+    if not (np.isfinite(e) and 0.0 <= e < 1.0):
+        return float("nan")
+
+    inverse_q2 = 1.0 / (1.0 - e) ** 2
+    mean = 0.5 * (1.0 + inverse_q2)
+    amplitude = 0.5 * (1.0 - inverse_q2)
+
+    cos_2t, sin_2t = np.cos(2.0 * _THETA), np.sin(2.0 * _THETA)
+    s = np.sqrt(mean + amplitude * cos_2t)
+
+    f = s
+    f_second = -2.0 * amplitude * cos_2t / s - amplitude**2 * sin_2t**2 / s**3
+
+    area = 0.5 * np.mean((f + f_second) ** 2) * 2.0 * np.pi
+    return float(np.sqrt(area / np.pi))
+
+
 def ellipticity_from_caustic(b: float, a_long: float, a_short: float) -> float:
     """
     The potential ellipticity whose astroid best matches the two caustic
@@ -684,7 +757,7 @@ class WittWynne:
     source: Tuple[float, float]  # (x, y) of the source, arcsec.
     e: float  # Potential ellipticity, 1 - q_psi.
     b: float  # Einstein radius, arcsec.
-    pa_deg: float  # Position angle of the major axis, degrees East of North.
+    pa_deg: float  # PA of the major axis, (angle_ccw + 90) mod 180 in the x/y frame given.
     d_ol: float  # Angular diameter distance to the lens, h^-1 Mpc.
     d_ls: float  # Angular diameter distance lens to source, h^-1 Mpc.
     z_lens: float
@@ -916,18 +989,54 @@ def _sentinel_from(
     )
 
 
+def _matched_b_and_e(b_effective, e_from_b, match_einstein_radius=True, iterations=50):
+    """
+    ``(b, e)`` with ``b * siep_einstein_radius_ratio(e) == b_effective``.
+
+    ``e_from_b(b)`` returns the projection's ellipticity for a trial ``b`` (the
+    caustic fit depends on it; the vector sum does not). A fixed-point iteration
+    converges in a handful of steps because ``e`` depends only weakly on ``b``.
+    With ``match_einstein_radius=False`` it returns ``(b_effective,
+    e_from_b(b_effective))``, the pre-2026-12 projection.
+    """
+    b = float(b_effective)
+    e = float(e_from_b(b))
+
+    if not match_einstein_radius:
+        return b, e
+
+    for _ in range(iterations):
+        ratio = siep_einstein_radius_ratio(e)
+        if not np.isfinite(ratio):
+            return b, e
+        b_new = float(b_effective) / ratio
+        e_new = float(e_from_b(b_new))
+        converged = abs(b_new - b) < 1e-10 and abs(e_new - e) < 1e-10
+        b, e = b_new, e_new
+        if converged:
+            break
+
+    return b, e
+
+
 def witt_wynne_from_tracer(
     tracer,
     grid,
     source_centre: Tuple[float, float],
     centre: Tuple[float, float] = None,
     caustic_pixel_scale: float = 0.05,
+    match_einstein_radius: bool = True,
 ) -> WittWynne:
     """
     Project a tracer onto SIEP parameters by matching its tangential caustic.
 
-    ``b`` is the effective Einstein radius (the radius of the circle enclosing
-    the same area as the tangential critical curve), the position angle is the
+    ``b`` is set so the SIEP's **own** effective Einstein radius
+    (``b * siep_einstein_radius_ratio(e)``) equals the tracer's (the radius of
+    the circle enclosing the same area as the tangential critical curve); ``e``
+    and ``b`` are solved together because the astroid fit depends on ``b``.
+    ``match_einstein_radius=False`` restores the pre-2026-12 behaviour,
+    ``b`` = the tracer's effective Einstein radius, which makes the SIEP too
+    large (see ``__The SIEP's Own Einstein Radius__``). The position angle is the
     orientation of the caustic's long axis, and ``e`` is chosen so the SIEP
     astroid matches both caustic semi-axes as closely as it can. The caustic is
     a property of the whole tracer, so secondary perturbers and external shear
@@ -993,10 +1102,18 @@ def witt_wynne_from_tracer(
 
     d_ol, d_ls, z_lens, z_source, h = distances
 
+    b, e = _matched_b_and_e(
+        b_effective=b,
+        e_from_b=lambda b_trial: ellipticity_from_caustic(
+            b=b_trial, a_long=a_long, a_short=a_short
+        ),
+        match_einstein_radius=match_einstein_radius,
+    )
+
     return WittWynne(
         centre=(centre_yx[1], centre_yx[0]),
         source=(source_centre[1], source_centre[0]),
-        e=ellipticity_from_caustic(b=b, a_long=a_long, a_short=a_short),
+        e=e,
         b=b,
         pa_deg=(angle_deg + 90.0) % 180.0,
         d_ol=d_ol,
@@ -1028,9 +1145,25 @@ equal in amplitude when ``e = gamma``, so shear enters the sum with unit weight.
 
 **Sign.** The shear enters the 2-theta sum with a minus sign, as
 ``-(gamma_1, gamma_2)`` -- see ``__Conventions__`` in the module docstring.
+PyAutoLens's shear angle ``0.5 atan2(gamma_2, gamma_1)`` is the direction
+images are *stretched*; gravlens's ``theta_gamma`` is the direction of the
+potential's major axis (towards the perturber), ``theta_gamma = phi_gamma + 90``.
+Adding gravlens-convention vectors is therefore the same as subtracting
+PyAutoLens's. Checked against ``al.PointSolver`` on a 56-model grid: the "+"
+sign gives a median image error of 0.82 b, the "-" sign 0.19 b.
 
-Both projections use the same ``b``, so any difference between them is due to
-``e`` and the position angle alone.
+**Why not ``e = 2 gamma / (1 + gamma)``.** For any *single* quad an SIS +
+shear is reproduced exactly by an SIEP with ``1 - e = (1 - gamma)/(1 + gamma)``,
+``b -> b / (1 + gamma)`` and the source at Falor & Schechter (2022) eq. 25 --
+but only if the SIEP's lens centre is moved, to
+``-(beta_x / (1 - gamma), beta_y / (1 + gamma))`` in the shear's frame, a
+different place for every source. With the centre pinned to the galaxy, as a
+catalogue row and the zero-centred ``.in`` require, the best-fit SIEP has
+``e ~ (1 - 1.3) gamma``, so shear keeps unit weight here.
+
+Both projections use the same ``b`` rule (the SIEP's own Einstein radius
+matched to the tracer's), so any difference between them is due to ``e`` and
+the position angle alone.
 """
 
 # Below this the ellipticity and the shear have cancelled and the SIEP is
@@ -1045,10 +1178,15 @@ def witt_wynne_vector_sum(
     source_centre: Tuple[float, float],
     centre: Tuple[float, float] = None,
     caustic_pixel_scale: float = 0.05,
+    match_einstein_radius: bool = True,
 ) -> WittWynne:
     """
     Project a tracer onto SIEP parameters by summing the ellipticity and shear
     vectors.
+
+    ``b`` follows the same rule as ``witt_wynne_from_tracer``: the SIEP's own
+    effective Einstein radius is matched to the tracer's, unless
+    ``match_einstein_radius=False``.
 
     ``source_centre`` is in **PyAutoLens** ``(y, x)`` order; ``centre``, if
     given, is in the solver's ``(x, y)`` order. Unlike the caustic-matched
@@ -1115,6 +1253,12 @@ def witt_wynne_vector_sum(
             source_centre=source_centre,
             distances=distances,
         )
+
+    b, e = _matched_b_and_e(
+        b_effective=b,
+        e_from_b=lambda b_trial: e,
+        match_einstein_radius=match_einstein_radius,
+    )
 
     d_ol, d_ls, z_lens, z_source, h = distances
 
