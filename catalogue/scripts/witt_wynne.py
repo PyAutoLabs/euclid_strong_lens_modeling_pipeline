@@ -14,8 +14,8 @@ Produces two per-lens products plus one master table:
 
 Each row is the lens's mass model projected onto a singular isothermal
 elliptical **potential** (SIEP): an Einstein radius ``b``, a gravlens
-ellipticity ``e``, a position angle East of North, the source's offset from the
-lens centre, and — solved from those four numbers in closed form — the
+ellipticity ``e``, a position angle, the source's offset from the lens centre,
+and — solved from those four numbers in closed form — the
 4 / 3 / 2 / 1 verdict, the image positions, their signed magnifications and
 their time lags.
 
@@ -25,6 +25,17 @@ alert lands near a known Euclid lens, Schechter's LSST-broker code
 from exactly these numbers; publishing them per lens means a broker never has
 to re-fit anything. ``docs/witt_wynne.md`` is the register for what the
 projection does and does not preserve.
+
+__Two Frames In One Row__
+
+``b_arcsec`` to ``image4_y`` and the ``.in`` file are in the DR1 **fitting
+frame**, +x West and +y **South** (the cut-outs were fitted as read, north up,
+with no row flip), with ``pa_deg_fit_frame = (angle_ccw + 90) mod 180`` in that
+frame — exactly what the solver consumes. The trailing ``pa_deg_east_of_north``,
+``source_east/north_arcsec`` and ``image*_east/north`` columns are the same
+SIEP on the sky: East = -x, North = -y, PA = (180 - pa_deg_fit_frame) mod 180.
+Before 2026-12 the fitting-frame PA was published as ``pa_deg_E_of_N``, which it
+is not (Schechter correspondence, 2026-11).
 
 __What It Reads, And What It Cannot Know__
 
@@ -148,7 +159,7 @@ CSV_COLUMNS = [
     "reason",
     "b_arcsec",
     "e_gravlens",
-    "pa_deg_E_of_N",
+    "pa_deg_fit_frame",
     "source_dx_arcsec",
     "source_dy_arcsec",
     "source_rule",
@@ -177,6 +188,19 @@ CSV_COLUMNS = [
     "h",
     "mass_profile",
     "search_name",
+    # The same SIEP on the sky (East = -x, North = -y, PA East of North);
+    # see `witt_wynne_util.sky_from_fit_frame` and docs/witt_wynne.md.
+    "pa_deg_east_of_north",
+    "source_east_arcsec",
+    "source_north_arcsec",
+    "image1_east",
+    "image2_east",
+    "image3_east",
+    "image4_east",
+    "image1_north",
+    "image2_north",
+    "image3_north",
+    "image4_north",
 ]
 
 
@@ -367,6 +391,20 @@ def row_from(
         mass_profile,
         search_name,
     ]
+
+    east, north, pa_sky = witt_wynne_util.sky_from_fit_frame(
+        x=x_image, y=y_image, pa_deg=model.pa_deg
+    )
+    source_east, source_north, _ = witt_wynne_util.sky_from_fit_frame(
+        x=model.source[0], y=model.source[1], pa_deg=0.0
+    )
+    row += [
+        _cell(pa_sky, ".4f"),
+        _cell(source_east),
+        _cell(source_north),
+    ]
+    row += [slot(east, i) for i in range(MAXIMUM_IMAGES)]
+    row += [slot(north, i) for i in range(MAXIMUM_IMAGES)]
 
     return row
 
