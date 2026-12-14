@@ -3,3 +3,5 @@ hpc:
   hpc_mode: true  # Same as config/. Repeated here because util.py pushes this overlay at import, above the library defaults (hpc_mode false), and autoarray reads hpc_mode at import to force the Agg backend.
 numba:
   cache: false
+fits:
+  default_orientation: native  # Same pin as config/ (PyAutoArray#745): this overlay sits above the library defaults, so without it RAL runs would load north-up.
