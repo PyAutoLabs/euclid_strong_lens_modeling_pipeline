@@ -108,6 +108,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
+from autonerves.fitsable import stamp_native_rows
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -486,6 +487,11 @@ def write_dataset_fits(file_path, band_data, worst_band, worst_psf_fwhm, pixel_s
                     float(entry["psf_fwhm"]),
                     "The central PSF stamp FWHM value in arcseconds",
                 )
+            # The arrays are in the library's memory order (row 0 is the +y edge), not FITS order,
+            # so the north-up WCS on the image does not describe the rows: PYROWS = 'NATIVE' makes
+            # every load (the native pin and the north-up default alike) take them as stored,
+            # matching truth.json and positions.json (PyAutoArray#745, north-up A2).
+            stamp_native_rows(header)
             hdus.append(fits.ImageHDU(data=data, header=header, name=extname))
             primary.header[f"EXT_{len(hdus) - 1}"] = (
                 extname,
@@ -544,6 +550,7 @@ def write_segmentation(dataset_path, lens_image, lensed_source_image, pixel_scal
         header = fits.Header()
         header["PIXSCAY"] = pixel_scale
         header["PIXSCAX"] = pixel_scale
+        stamp_native_rows(header)  # memory order, as the dataset images (write_dataset_fits)
         fits.PrimaryHDU(data=data, header=header).writeto(
             seg_path / f"{name}.fits", overwrite=True
         )
@@ -1424,9 +1431,11 @@ def simulate(args):
     with open(dataset_path / "info.json", "w") as f:
         json.dump(info, f, indent=4)
 
-    fits.PrimaryHDU(data=np.zeros(shape_native, dtype=np.uint8)).writeto(
-        dataset_path / "mask_extra_galaxies.fits", overwrite=True
-    )
+    mask_header = fits.Header()
+    stamp_native_rows(mask_header)  # memory order, as the dataset images
+    fits.PrimaryHDU(
+        data=np.zeros(shape_native, dtype=np.uint8), header=mask_header
+    ).writeto(dataset_path / "mask_extra_galaxies.fits", overwrite=True)
 
     write_rgb_thumbnails(
         dataset_path=dataset_path,
