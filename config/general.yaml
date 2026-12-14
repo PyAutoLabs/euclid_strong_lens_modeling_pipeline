@@ -3,6 +3,7 @@ updates:
   iterations_per_full_update: 1e99  # Non-linear search iterations between every full update, which outputs all visuals and result fits (e.g. model.result, search.summary), this exits the search and can be slow.  
 fits:
   flip_for_ds9: false
+  default_orientation: native      # Pin: load every .fits image with its rows as stored, as before the north-up default (PyAutoArray#745). DR1 products, positions and fits are all in this frame. A later PR converts the pipeline to north-up and removes this pin.
 psf:
   use_fft_default: true              # If True, PSFs are convolved using FFTs by default, which is faster and uses less memory in all cases except for very small PSFs, False uses direct convolution.
 grid:
