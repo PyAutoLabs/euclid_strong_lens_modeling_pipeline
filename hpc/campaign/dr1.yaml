@@ -65,8 +65,9 @@ cache_root: /mnt/ral/jnightin
 #
 # sed checks the SED chain's VIS Sersic fit, sersic_lens_model/vis. Each band then gets
 # its own folder, but which bands a lens has comes from its FITS file (less
-# SED_SKIP_BANDS), so no single band folder is common to every lens; a band that fails
-# fails the task, which its status record shows.
+# SED_SKIP_BANDS), so no single band folder is common to every lens. The check does not
+# cover the bands: a band that crashes fails the task, and a band that hits its search
+# cap is recorded in <band>.waveband_capped.json while the chain goes on.
 #
 # The checks read results after the fact. Before a fit starts, the STAGE_SETUP guards
 # below (vis_pix and sed need exactly one vis_lp zip, else the task fails as

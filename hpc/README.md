@@ -122,7 +122,8 @@ only if its fit directory holds exactly one zip, and that zip holds `.completed`
 `files/samples_summary.json`. `vis_lp` and `vis_pix` check their own folders under
 `output/<sample>/<dataset>/initial_lens_model/`. `sed` checks its VIS Sersic fit,
 `output_sed/<sample>/<dataset>/sersic_lens_model/vis/`, the one SED folder every lens
-has: which other bands a lens has depends on its FITS file. `status` lists each task
+has: which other bands a lens has depends on its FITS file, so the check does not cover
+them (a band that hits its search cap leaves `<band>.waveband_capped.json`). `status` lists each task
 that fails its check, with the reason (no zip, more than one, a missing file), in
 `failed_success_check.txt`. The checks are in `campaign/dr1.yaml`.
 
