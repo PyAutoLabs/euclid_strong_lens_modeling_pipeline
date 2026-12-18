@@ -56,15 +56,22 @@ log_dir: hpc/batch_cpu/output
 # Temp files and tool caches go here, not to the compute nodes' small local disk.
 cache_root: /mnt/ral/jnightin
 
-# Success checks. Each stage should declare a zip-completeness check, e.g. for vis_lp
-#   success: {zip_complete: "output/{sample}/{dataset}/initial_lens_model/vis_lp",
-#             members: [files/samples_summary.json]}
-# but they are left out for now. A fit's zip is named after its search identifier,
-# output/<sample>/<dataset>/initial_lens_model/vis_lp/<hash>.zip, and autofit.campaign
-# checks one fixed path (<zip_complete>.zip), so every finished task would be flagged
-# as failing its check. Until zip_complete accepts a pattern, the per-lens checks are
-# the STAGE_SETUP guards below (vis_pix and sed need exactly one vis_lp zip, else the
-# task fails as missing_seed) and the fits' own status records.
+# Success checks. Each stage declares one: a completed task counts as succeeded only if
+# its fit directory holds exactly one zip, the zip holds `.completed` (the search
+# finished) and files/samples_summary.json (the result was written). A fit's zip is
+# named after its search identifier (vis_lp/<hash>.zip), so `zip_complete` names the
+# directory and the campaign looks for the one zip in it. `status` lists each failing
+# task with its reason (no zip, two zips, a missing member) in failed_success_check.txt.
+#
+# sed checks the SED chain's VIS Sersic fit, sersic_lens_model/vis. Each band then gets
+# its own folder, but which bands a lens has comes from its FITS file (less
+# SED_SKIP_BANDS), so no single band folder is common to every lens; a band that fails
+# fails the task, which its status record shows.
+#
+# The checks read results after the fact. Before a fit starts, the STAGE_SETUP guards
+# below (vis_pix and sed need exactly one vis_lp zip, else the task fails as
+# missing_seed) stay load-bearing: once SLURM purges vis_lp's record, it treats the
+# aftercorr dependency as met whether or not vis_lp succeeded.
 
 stages:
   vis_lp:
@@ -78,6 +85,8 @@ stages:
     resources: {cpus: 4, mem_mb: 12288, time: "18:00:00",
                 partition: ral, throttle: 100, nice: 1000}
     retry: {timeout: {time: "p95+25%", max: 1}, oom: {mem: "peak*1.5", max: 1}}
+    success: {zip_complete: "output/{sample}/{dataset}/initial_lens_model/vis_lp",
+              members: [files/samples_summary.json]}
     evidence:
       keys: {dataset_type: imaging, variant: mge, instrument: euclid}
 
@@ -96,6 +105,8 @@ stages:
     resources: {cpus: 8, mem_mb: 16384, time: "24:00:00",
                 partition: ral, throttle: 60, nice: 1000}
     retry: {timeout: {time: "p95+25%", max: 1}, oom: {mem: "peak*1.5", max: 1}}
+    success: {zip_complete: "output/{sample}/{dataset}/initial_lens_model/vis_pix",
+              members: [files/samples_summary.json]}
     evidence:
       keys: {dataset_type: imaging, variant: delaunay, instrument: euclid}
 
@@ -120,5 +131,7 @@ stages:
     resources: {cpus: 8, mem_mb: 16384, time: "03:00:00",
                 partition: ral, throttle: 40, nice: 1000}
     retry: {timeout: none, oom: {mem: "peak*1.5", max: 1}}
+    success: {zip_complete: "output_sed/{sample}/{dataset}/sersic_lens_model/vis",
+              members: [files/samples_summary.json]}
     evidence:
       keys: {dataset_type: imaging, variant: sersic, instrument: euclid}

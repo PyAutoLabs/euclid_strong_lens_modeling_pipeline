@@ -215,6 +215,85 @@ def test_failed_vis_pix_does_not_block_sed(campaign):
 
 
 # ---------------------------------------------------------------------------
+# Success checks: one zip per finished fit, holding the samples summary
+# ---------------------------------------------------------------------------
+
+SUMMARY = "files/samples_summary.json"
+FIT_DIRECTORIES = {
+    "vis_lp": "output/{sample}/{dataset}/initial_lens_model/vis_lp",
+    "vis_pix": "output/{sample}/{dataset}/initial_lens_model/vis_pix",
+    "sed": "output_sed/{sample}/{dataset}/sersic_lens_model/vis",
+}
+
+
+def _zip_pattern_collector():
+    """The collector, skipped unless its zip_complete accepts a directory (PyAutoFit#1881)."""
+    collector = pytest.importorskip("autofit.campaign.collector")
+    if not hasattr(collector, "resolve_zip_complete"):
+        pytest.skip("this PyAutoFit's zip_complete checks one fixed path only")
+    return collector
+
+
+def _fit_zip(campaign, stage, index, name="abc123", members=(SUMMARY, ".completed")):
+    import zipfile
+
+    folder = campaign.path(FIT_DIRECTORIES[stage].format(**campaign.fields(index)))
+    folder.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(folder / f"{name}.zip", "w") as f:
+        for member in members:
+            f.writestr(member, "{}")
+    return folder / f"{name}.zip"
+
+
+def test_every_stage_checks_one_zip_in_its_fit_directory():
+    spec = _campaign_module()
+    campaign = spec.Campaign.load(DR1)
+
+    for name, directory in FIT_DIRECTORIES.items():
+        success = campaign.stages[name].success
+        assert success.zip_complete == directory
+        assert list(success.members) == [SUMMARY]
+
+
+def test_status_flags_a_lens_with_no_zip_two_zips_or_no_samples_summary(campaign):
+    collector = _zip_pattern_collector()
+    from autofit.campaign.scheduler.fake import FakeScheduler
+    from autofit.campaign.submit import submit
+
+    scheduler = FakeScheduler(site=campaign.site)
+    submit(campaign, scheduler)
+    scheduler.run()
+
+    # vis_lp: lens 0 finished, lens 1 left no zip, lens 2 has two.
+    _fit_zip(campaign, "vis_lp", 0)
+    _fit_zip(campaign, "vis_lp", 2)
+    _fit_zip(campaign, "vis_lp", 2, name="def456")
+    # vis_pix: lens 0's zip lacks the samples summary; lenses 1 and 2 finished.
+    _fit_zip(campaign, "vis_pix", 0, members=(".completed",))
+    _fit_zip(campaign, "vis_pix", 1)
+    _fit_zip(campaign, "vis_pix", 2)
+    # sed: every lens finished, each with its one VIS Sersic zip.
+    for index in range(3):
+        _fit_zip(campaign, "sed", index)
+
+    collector.collect(campaign, scheduler)
+
+    outcomes = {
+        (o["stage"], o["index"]): o
+        for o in map(json.loads, (campaign.directory / "tasks.jsonl").read_text().splitlines())
+    }
+    assert all(o["state"] == "completed" for o in outcomes.values())
+    succeeded = {key for key, o in outcomes.items() if o["success"] is True}
+    assert succeeded == {("vis_lp", 0), ("vis_pix", 1), ("vis_pix", 2), ("sed", 0), ("sed", 1), ("sed", 2)}
+    assert "0 zips match" in outcomes[("vis_lp", 1)]["success_detail"]
+    assert "2 zips match" in outcomes[("vis_lp", 2)]["success_detail"]
+    assert SUMMARY in outcomes[("vis_pix", 0)]["success_detail"]
+
+    flagged = (campaign.directory / "failed_success_check.txt").read_text()
+    assert len(flagged.strip().splitlines()) == 3
+
+
+# ---------------------------------------------------------------------------
 # The stage entry and the seed scripts
 # ---------------------------------------------------------------------------
 

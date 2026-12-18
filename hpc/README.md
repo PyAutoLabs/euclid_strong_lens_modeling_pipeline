@@ -117,10 +117,14 @@ Each run also sets `PYAUTO_CONFIG_OVERLAY=hpc/config`, which layers `hpc/config/
 `config/`. Today it only turns off Numba's disk cache, which is unreliable on the NFS
 project directory with many jobs writing at once.
 
-The campaign does not yet check each stage's result zip itself. A fit's zip is named
-after its search identifier (`vis_lp/<hash>.zip`) and the campaign checks one fixed
-path, so the checks are written out but commented in `campaign/dr1.yaml` until it can
-match a pattern.
+Each stage also checks its result after the fit. A completed task counts as succeeded
+only if its fit directory holds exactly one zip, and that zip holds `.completed` and
+`files/samples_summary.json`. `vis_lp` and `vis_pix` check their own folders under
+`output/<sample>/<dataset>/initial_lens_model/`. `sed` checks its VIS Sersic fit,
+`output_sed/<sample>/<dataset>/sersic_lens_model/vis/`, the one SED folder every lens
+has: which other bands a lens has depends on its FITS file. `status` lists each task
+that fails its check, with the reason (no zip, more than one, a missing file), in
+`failed_success_check.txt`. The checks are in `campaign/dr1.yaml`.
 
 ## Other routes and tools
 
