@@ -758,6 +758,7 @@ class AnalysisImaging(al.AnalysisImaging):
             dataset=self.dataset,
             file_path=paths._files_path / "coolest",
             pixel_wcs=self.kwargs.get("pixel_wcs"),
+            fit=fit,
             search_name=paths.name,
             dataset_name=(
                 Path(dataset_main_path).name if dataset_main_path is not None else None
@@ -1218,17 +1219,22 @@ def wcs_dict_from(tracer, data, pixel_wcs, fit=None) -> dict:
 # DR1 lens can be handed to lenstronomy, herculens or any other COOLEST-speaking
 # code without re-deriving the model by hand.
 #
-# Two choices are forced by what this pipeline fits:
+# Four choices are forced by what this pipeline fits:
 #
-# - `on_unsupported="skip"`. COOLEST describes analytic profiles, and the models
-#   here are not wholly analytic: the lens (and, in `vis_lp`, the source) light
-#   is an MGE `Basis` of Gaussians, and the `vis_pix` source is a Delaunay
-#   `Pixelization`. Neither has a COOLEST profile, so raising would mean no
-#   template at all for the stages that matter. Skipping exports the *full* mass
-#   model (which is what a COOLEST consumer wants from DR1) plus any Sersic
-#   light, and names everything left out under the template's
-#   `meta.skipped_profiles`, so a reader can never mistake the template for the
-#   whole model.
+# - `fit=`. The models here are not wholly analytic: the lens (and, in `vis_lp`,
+#   the source) light is an MGE `Basis` of Gaussians, and the `vis_pix` source is
+#   a Delaunay `Pixelization`. COOLEST has no analytic profile for either, so
+#   given the maximum log likelihood fit `to_coolest` exports them as pixel
+#   grids, FITS files beside `coolest.json`: the MGE evaluated on the cut-out's
+#   pixel grid (`PixelatedRegularGrid`) and the source reconstruction at its
+#   mesh centres (`IrregularGrid`). The template then carries the full model.
+#   The grids are one-way: `from_coolest` imports the analytic profiles and
+#   skips them with a warning.
+# - `on_unsupported="skip"`. Anything still without a COOLEST form (a linear
+#   `Basis` when no fit could be built, a `Pixelization` without its fit) is
+#   left out and named under the template's `meta.skipped_profiles`, so a
+#   reader can never mistake the template for the whole model, and the mass
+#   model (what a COOLEST consumer wants most from DR1) is still exported.
 # - `dataset=`. Without it COOLEST writes an empty observation block; passing the
 #   fitted dataset stamps the template with the cut-out's own pixel grid (shape
 #   and pixel scale), which is what makes the exported model reproducible on the
@@ -1236,8 +1242,11 @@ def wcs_dict_from(tracer, data, pixel_wcs, fit=None) -> dict:
 # - `pixel_wcs=`. The cut-outs are loaded with no row flip, so for the north-up
 #   DR1 WCS the model frame has +y south (`sky_frame`). The COOLEST interop
 #   assumes +y north, so the tracer is mirrored into that frame first
-#   (`sky_frame.plus_y_north_from`); without a WCS it is exported as fitted and
-#   the template's metadata says so (`frame`).
+#   (`sky_frame.plus_y_north_from`), and the source reconstruction read from the
+#   native-frame fit is mirrored to match (`mirror_fit_y`). The MGE grid is
+#   evaluated from the mirrored tracer, so it needs no mirror of its own. Without
+#   a WCS everything is exported as fitted and the template's metadata says so
+#   (`frame`).
 #
 # The whole thing is best-effort: `coolest` is an optional dependency of
 # PyAutoLens (`pip install autolens[coolest]`) and a template is a record, not a
@@ -1254,6 +1263,7 @@ def coolest_json_from(
     search_name: Optional[str] = None,
     dataset_name: Optional[str] = None,
     pixel_wcs=None,
+    fit=None,
 ) -> Optional[str]:
     """
     Write the COOLEST template ``AnalysisImaging.save_results`` puts in
@@ -1282,6 +1292,11 @@ def coolest_json_from(
         the native frame +y south (every DR1 cut-out), the tracer is mirrored
         into the +y-north frame COOLEST expects before export; ``None`` exports
         the tracer as fitted.
+    fit
+        The maximum log likelihood fit the tracer came from. With it the MGE
+        lens light and the pixelized source are exported as COOLEST pixel grids
+        (FITS files beside the template) instead of being listed under
+        ``meta.skipped_profiles``; ``None`` keeps the analytic-only export.
 
     Returns
     -------
@@ -1296,10 +1311,12 @@ def coolest_json_from(
 
     try:
         metadata["frame"] = "native (no WCS given)"
+        mirrored = False
         if pixel_wcs is not None:
             cd = pixel_wcs.pixel_scale_matrix
             if sky_frame.native_is_mirrored(cd):
                 tracer = sky_frame.plus_y_north_from(tracer)
+                mirrored = True
             metadata["frame"] = "+y north, +x west (sky_frame.plus_y_north_from)"
 
         return al.interop.coolest.to_coolest(
@@ -1308,6 +1325,8 @@ def coolest_json_from(
             dataset=dataset,
             on_unsupported="skip",
             metadata=metadata,
+            fit=fit,
+            mirror_fit_y=mirrored,
         )
     except ImportError as e:
         logging.getLogger(__name__).warning(

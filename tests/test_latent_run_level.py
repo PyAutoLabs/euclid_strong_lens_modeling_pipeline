@@ -570,18 +570,32 @@ def test_a_real_mode_fit_writes_its_coolest_template(run_level, leg):
     assert pixels["field_of_view_x"][1] > pixels["field_of_view_x"][0]
 
 
-def test_a_pixelized_real_mode_fit_names_its_pixelization_as_skipped(run_level):
+def test_a_pixelized_real_mode_fit_exports_its_source_as_a_pixel_grid(run_level):
     """
-    COOLEST has no profile for a ``Pixelization``, so ``on_unsupported="skip"``
-    exports the mass model and names the source under ``meta.skipped_profiles``
-    — the one thing that stops a reader mistaking the template for the whole
-    model.
+    COOLEST has no analytic profile for a ``Pixelization``, so ``save_results``
+    hands ``to_coolest`` the maximum log likelihood fit and the source is
+    written as an ``IrregularGrid``: its reconstruction at the mesh centres, a
+    FITS table beside ``coolest.json``. It is no longer listed under
+    ``meta.skipped_profiles``.
     """
-    template = _coolest_template_from(run_level["pixelized"])
+    files_path = run_level["pixelized"]
+    template = _coolest_template_from(files_path)
 
-    skipped = [entry["profile"] for entry in template["meta"]["skipped_profiles"]]
+    skipped = [
+        entry["profile"] for entry in template["meta"].get("skipped_profiles", [])
+    ]
+    assert not any(profile.startswith("Pixelization(") for profile in skipped), skipped
 
-    assert any(profile.startswith("Pixelization(") for profile in skipped), skipped
+    grids = [
+        profile
+        for entity in template["lensing_entities"]
+        for profile in entity.get("light_model", [])
+        if profile["type"] == "IrregularGrid"
+    ]
+    assert len(grids) == 1, template["lensing_entities"]
+
+    fits_name = grids[0]["parameters"]["pixels"]["fits_file"]["path"]
+    assert (files_path / fits_name).is_file()
 
 
 def test_the_aggregator_reads_both_records_back(run_level):
