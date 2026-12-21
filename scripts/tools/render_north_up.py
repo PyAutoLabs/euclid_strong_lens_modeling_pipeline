@@ -378,7 +378,7 @@ def save_rgb(rgb_path: Path, mask, target: Path):
 def save_segmentation(
     dataset_dir: Path, tile: str, rgb_path, positions_native, target: Path
 ):
-    from preprocess.segmentation import save_diagnostic_png
+    from preprocess.segmentation import load_vis_image, save_diagnostic_png
 
     info = json.loads((dataset_dir / "info.json").read_text())
     seg = dataset_dir / "segmentation"
@@ -391,7 +391,7 @@ def save_segmentation(
             else None
         )
 
-    vis = np.flipud(pyfits.getdata(dataset_dir / f"{tile}.fits").astype(np.float32))
+    vis = np.flipud(load_vis_image(dataset_dir, f"{tile}.fits").astype(np.float32))
     zeros = np.zeros_like(vis)
     rgb = (
         np.array(Image.open(rgb_path))
