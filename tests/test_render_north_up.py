@@ -144,3 +144,39 @@ def test__rgb_mask_from__reads_the_stored_mask_and_flips_it_north_up(tmp_path):
 
     np.testing.assert_array_equal(np.asarray(north_up), np.flipud(mask > 0.5))
     assert render_north_up.rgb_mask_from(tmp_path, "TileMissing") is None
+
+
+def test__save_segmentation__loads_vis_bgsub_hdu_not_hdu1(tmp_path, monkeypatch):
+    import json
+
+    from astropy.io import fits
+
+    from preprocess import segmentation
+
+    des_g = np.full((12, 12), 1.0, dtype=np.float32)
+    vis = np.full((12, 12), 7.0, dtype=np.float32)
+    hdul = fits.HDUList(
+        [
+            fits.PrimaryHDU(),
+            fits.ImageHDU(des_g, name="DES_G_BGSUB"),
+            fits.ImageHDU(vis, name="VIS_BGSUB"),
+        ]
+    )
+    hdul[1].header["MAGZERO"] = 30.0
+    hdul[2].header["MAGZERO"] = 24.6
+    hdul.writeto(tmp_path / "TileMulti.fits")
+    (tmp_path / "info.json").write_text(
+        json.dumps({"mask_centre": [0.0, 0.0], "mask_radius": 0.5, "pixel_scale": 0.1})
+    )
+
+    captured = {}
+
+    def _capture(**kwargs):
+        captured["vis_image"] = kwargs["vis_image"]
+
+    monkeypatch.setattr(segmentation, "save_diagnostic_png", _capture)
+    render_north_up.save_segmentation(
+        tmp_path, "TileMulti", None, [], tmp_path / "segmentation.png"
+    )
+
+    np.testing.assert_allclose(captured["vis_image"], np.flipud(vis))
