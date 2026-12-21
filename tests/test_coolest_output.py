@@ -491,3 +491,30 @@ def test_a_dr1_wcs_mirrors_the_source_reconstruction_too(fit, tmp_path):
     assert mirrored_table["y"] == pytest.approx(-native_table["y"])
     assert mirrored_table["x"] == pytest.approx(native_table["x"])
     assert mirrored_table["z"] == pytest.approx(native_table["z"])
+
+
+def test_a_failing_grid_export_still_writes_the_analytic_template(
+    fit, tmp_path, monkeypatch, caplog
+):
+    """
+    The grid path is best-effort inside a best-effort record: if it raises, the
+    analytic-only template (the pre-grid record) is still written.
+    """
+    import autolens as al
+
+    real_to_coolest = al.interop.coolest.to_coolest
+
+    def grid_path_raises(**kwargs):
+        if kwargs.get("fit") is not None:
+            raise RuntimeError("the grid export broke")
+        return real_to_coolest(**kwargs)
+
+    monkeypatch.setattr(al.interop.coolest, "to_coolest", grid_path_raises)
+
+    with caplog.at_level(logging.WARNING):
+        template = _write_full(fit, tmp_path)
+
+    assert any("the grid export broke" in r.getMessage() for r in caplog.records)
+    profiles = [entry["profile"] for entry in template["meta"]["skipped_profiles"]]
+    assert "Pixelization(Delaunay)" in profiles
+    assert _mass_profile_types(template) == ["ExternalShear", "SIE"]

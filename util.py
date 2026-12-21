@@ -1319,15 +1319,33 @@ def coolest_json_from(
                 mirrored = True
             metadata["frame"] = "+y north, +x west (sky_frame.plus_y_north_from)"
 
-        return al.interop.coolest.to_coolest(
-            galaxies=tracer,
-            file_path=file_path,
-            dataset=dataset,
-            on_unsupported="skip",
-            metadata=metadata,
-            fit=fit,
-            mirror_fit_y=mirrored,
-        )
+        try:
+            return al.interop.coolest.to_coolest(
+                galaxies=tracer,
+                file_path=file_path,
+                dataset=dataset,
+                on_unsupported="skip",
+                metadata=metadata,
+                fit=fit,
+                mirror_fit_y=mirrored,
+            )
+        except ImportError:
+            raise
+        except Exception as e:  # noqa: BLE001 — keep at least the analytic record
+            if fit is None:
+                raise
+            logging.getLogger(__name__).warning(
+                "coolest.json: the pixel grid export failed, so the template is "
+                "written with the analytic profiles only and the MGE and "
+                f"pixelization listed as skipped ({type(e).__name__}: {e})"
+            )
+            return al.interop.coolest.to_coolest(
+                galaxies=tracer,
+                file_path=file_path,
+                dataset=dataset,
+                on_unsupported="skip",
+                metadata=metadata,
+            )
     except ImportError as e:
         logging.getLogger(__name__).warning(
             "coolest.json: the optional `coolest` package is not installed, so no "
